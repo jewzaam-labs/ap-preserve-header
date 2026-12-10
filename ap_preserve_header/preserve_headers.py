@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List
 
+import numpy as np
 from astropy.io import fits
 from ap_common import NORMALIZED_HEADER_FILENAME
 from ap_common.fits import get_file_headers, update_xisf_headers
@@ -211,13 +212,16 @@ def set_header_value(
         header[key_upper] = value
 
 
-def update_fits_header(filepath: Path, updates: Dict[str, str]) -> bool:
+def update_fits_header(
+    filepath: Path, updates: Dict[str, str], removals: List[str] | None = None
+) -> bool:
     """
-    Update FITS header with new keywords.
+    Update and/or remove FITS header keywords in a single open/flush.
 
     Args:
         filepath: Path to the FITS file
         updates: Dictionary of header keywords and values to update
+        removals: Header keywords to delete (uppercase)
 
     Returns:
         True if file was modified, False otherwise
@@ -230,30 +234,10 @@ def update_fits_header(filepath: Path, updates: Dict[str, str]) -> bool:
                 header[key] = (value, "From file path")
                 modified = True
                 logger.debug(f"  Updated {key} = {value}")
-        if modified:
-            hdul.flush()
-    return modified
-
-
-def remove_fits_headers(filepath: Path, keys: List[str]) -> bool:
-    """
-    Remove header keywords from a FITS file.
-
-    Args:
-        filepath: Path to the FITS file
-        keys: Header keywords to remove (must be uppercase)
-
-    Returns:
-        True if file was modified, False otherwise
-    """
-    modified = False
-    with fits.open(str(filepath), mode="update") as hdul:
-        header = hdul[0].header
-        for key in keys:
-            if key in header:
-                # remove all occurrences (e.g. repeated COMMENT-style cards)
-                while key in header:
-                    del header[key]
+        for key in removals or []:
+            # remove all occurrences (e.g. repeated COMMENT-style cards)
+            while key in header:
+                del header[key]
                 modified = True
                 logger.debug(f"  Removed {key}")
         if modified:
@@ -261,35 +245,48 @@ def remove_fits_headers(filepath: Path, keys: List[str]) -> bool:
     return modified
 
 
-def remove_xisf_headers(filepath: Path, keys: List[str]) -> bool:
+def apply_xisf_changes(
+    filepath: Path, updates: Dict[str, str], removals: List[str]
+) -> bool:
     """
-    Remove FITSKeywords from an XISF file, preserving image data and other metadata.
+    Update and remove FITSKeywords in an XISF file in one atomic rewrite.
+
+    Writes a temp file, re-reads it and checks that image data and FITSKeywords
+    are exactly as expected, and only then replaces the original. On any failure
+    the original is left untouched.
 
     Args:
         filepath: Path to the XISF file
-        keys: Header keywords to remove (must be uppercase)
+        updates: Header keywords and values to write
+        removals: Header keywords to delete (uppercase)
 
     Returns:
         True if file was modified, False otherwise
+
+    Raises:
+        ValueError: If the rewritten file does not verify
     """
     image_metadata: Dict[str, Any] = {}
     xisf_metadata: Dict[str, Any] = {}
     image_data = XISF.read(
         str(filepath), image_metadata=image_metadata, xisf_metadata=xisf_metadata
     )
-    fits_keywords = image_metadata.get("FITSKeywords")
+    fits_keywords = image_metadata.setdefault("FITSKeywords", {})
     if not isinstance(fits_keywords, dict):
         return False
 
-    to_delete = [k for k in fits_keywords if k.upper() in keys]
-    if not to_delete:
-        return False
-    for k in to_delete:
+    modified = False
+    for key, value in updates.items():
+        fits_keywords[key] = [{"value": value, "comment": ""}]
+        modified = True
+        logger.debug(f"  Updated {key} = {value}")
+    for k in [k for k in fits_keywords if k.upper() in removals]:
         del fits_keywords[k]
+        modified = True
         logger.debug(f"  Removed {k}")
+    if not modified:
+        return False
 
-    # Write to a temp file then atomically replace, so a failed write
-    # cannot destroy the original
     tmp_path = filepath.with_name(filepath.name + ".tmp")
     try:
         XISF.write(
@@ -298,6 +295,13 @@ def remove_xisf_headers(filepath: Path, keys: List[str]) -> bool:
             image_metadata=image_metadata,
             xisf_metadata=xisf_metadata,
         )
+        # Verify the rewrite before it replaces the original
+        check_meta: Dict[str, Any] = {}
+        check_data = XISF.read(str(tmp_path), image_metadata=check_meta)
+        if not np.array_equal(check_data, image_data):
+            raise ValueError(f"XISF rewrite changed image data: {filepath}")
+        if check_meta.get("FITSKeywords") != fits_keywords:
+            raise ValueError(f"XISF rewrite changed FITSKeywords: {filepath}")
         os.replace(tmp_path, filepath)
     finally:
         if tmp_path.exists():
@@ -453,22 +457,21 @@ def preserve_headers(
             files_updated += 1
         else:
             try:
-                modified = False
-                if final_updates:
-                    if is_fits:
-                        modified |= update_fits_header(filepath, final_updates)
-                    else:
-                        modified |= update_xisf_headers(
-                            str(filepath),
-                            final_updates,
-                            comments=None,
-                            check_existing=True,
-                        )
-                if final_removals:
-                    if is_fits:
-                        modified |= remove_fits_headers(filepath, final_removals)
-                    else:
-                        modified |= remove_xisf_headers(filepath, final_removals)
+                if is_fits:
+                    modified = update_fits_header(
+                        filepath, final_updates, final_removals
+                    )
+                elif final_removals:
+                    modified = apply_xisf_changes(
+                        filepath, final_updates, final_removals
+                    )
+                else:
+                    modified = update_xisf_headers(
+                        str(filepath),
+                        final_updates,
+                        comments=None,
+                        check_existing=True,
+                    )
 
                 if modified:
                     files_updated += 1
