@@ -9,6 +9,7 @@ but only if the header value doesn't already match the path value.
 
 import argparse
 import logging
+import os
 import re
 import sys
 from pathlib import Path
@@ -26,6 +27,25 @@ from . import config
 # Exit code constants
 EXIT_SUCCESS = 0
 EXIT_ERROR = 1
+
+# Mandatory FITS structure keywords; removing them corrupts the file
+PROTECTED_KEYS = {
+    "SIMPLE",
+    "BITPIX",
+    "NAXIS",
+    "EXTEND",
+    "END",
+    "XTENSION",
+    "PCOUNT",
+    "GCOUNT",
+}
+
+
+def is_protected_key(key: str) -> bool:
+    """True for mandatory FITS structure keywords (including NAXISn)."""
+    k = key.upper()
+    return k in PROTECTED_KEYS or (k.startswith("NAXIS") and k[5:].isdigit())
+
 
 # Module-level logger, configured in main()
 logger = logging.getLogger(__name__)
@@ -268,12 +288,20 @@ def remove_xisf_headers(filepath: Path, keys: List[str]) -> bool:
         del fits_keywords[k]
         logger.debug(f"  Removed {k}")
 
-    XISF.write(
-        str(filepath),
-        image_data,
-        image_metadata=image_metadata,
-        xisf_metadata=xisf_metadata,
-    )
+    # Write to a temp file then atomically replace, so a failed write
+    # cannot destroy the original
+    tmp_path = filepath.with_name(filepath.name + ".tmp")
+    try:
+        XISF.write(
+            str(tmp_path),
+            image_data,
+            image_metadata=image_metadata,
+            xisf_metadata=xisf_metadata,
+        )
+        os.replace(tmp_path, filepath)
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink()
     return True
 
 
@@ -317,6 +345,12 @@ def preserve_headers(
 
     if not include_headers and not remove_headers:
         raise ValueError("At least one of include_headers or remove_headers required")
+
+    protected = sorted(k for k in remove_headers if is_protected_key(k))
+    if protected:
+        raise ValueError(
+            f"Refusing to remove mandatory FITS keywords: {', '.join(protected)}"
+        )
 
     overlap = {h.upper() for h in include_headers} & set(remove_headers)
     if overlap:

@@ -438,6 +438,25 @@ class TestRemoveHeaders:
                 str(temp_dir), include_headers=["a"], remove_headers=["A"]
             )
 
+    @pytest.mark.parametrize("key", ["simple", "BITPIX", "NAXIS", "NAXIS1", "END"])
+    def test_structural_keys_rejected(self, temp_dir, key):
+        with pytest.raises(ValueError, match="mandatory FITS keywords"):
+            preserve_headers.preserve_headers(str(temp_dir), remove_headers=[key])
+
+    def test_naxis_prefix_non_numeric_allowed(self):
+        assert not preserve_headers.is_protected_key("NAXISX")
+
+    def test_xisf_remove_failure_keeps_original(self, temp_dir, sample_xisf_file):
+        from ap_common.fits import update_xisf_headers
+
+        update_xisf_headers(str(sample_xisf_file), {"FOO": "x"})
+        before = sample_xisf_file.read_bytes()
+        with patch.object(preserve_headers.XISF, "write", side_effect=OSError("boom")):
+            with pytest.raises(OSError):
+                preserve_headers.remove_xisf_headers(sample_xisf_file, ["FOO"])
+        assert sample_xisf_file.read_bytes() == before
+        assert not list(temp_dir.glob("*.tmp"))
+
     def test_nothing_requested_rejected(self, temp_dir):
         with pytest.raises(ValueError, match="At least one"):
             preserve_headers.preserve_headers(str(temp_dir))
