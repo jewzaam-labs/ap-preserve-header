@@ -453,9 +453,34 @@ class TestRemoveHeaders:
         before = sample_xisf_file.read_bytes()
         with patch.object(preserve_headers.XISF, "write", side_effect=OSError("boom")):
             with pytest.raises(OSError):
-                preserve_headers.remove_xisf_headers(sample_xisf_file, ["FOO"])
+                preserve_headers.apply_xisf_changes(sample_xisf_file, {}, ["FOO"])
         assert sample_xisf_file.read_bytes() == before
         assert not list(temp_dir.glob("*.tmp"))
+
+    def test_xisf_verify_failure_keeps_original(self, temp_dir, sample_xisf_file):
+        from ap_common.fits import update_xisf_headers
+
+        update_xisf_headers(str(sample_xisf_file), {"FOO": "x"})
+        before = sample_xisf_file.read_bytes()
+        with patch.object(preserve_headers.np, "array_equal", return_value=False):
+            with pytest.raises(ValueError, match="changed image data"):
+                preserve_headers.apply_xisf_changes(sample_xisf_file, {}, ["FOO"])
+        assert sample_xisf_file.read_bytes() == before
+        assert not list(temp_dir.glob("*.tmp"))
+
+    def test_xisf_update_and_remove_single_pass(self, temp_dir, sample_xisf_file):
+        from ap_common.fits import update_xisf_headers
+
+        update_xisf_headers(str(sample_xisf_file), {"FOO": "x"})
+        with patch.object(
+            preserve_headers.XISF, "write", wraps=preserve_headers.XISF.write
+        ) as w:
+            assert preserve_headers.apply_xisf_changes(
+                sample_xisf_file, {"BAR": "y"}, ["FOO"]
+            )
+        assert w.call_count == 1
+        header = preserve_headers.read_xisf_header(sample_xisf_file)
+        assert "FOO" not in header and header["BAR"] == "y"
 
     def test_nothing_requested_rejected(self, temp_dir):
         with pytest.raises(ValueError, match="At least one"):
