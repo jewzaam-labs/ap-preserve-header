@@ -13,13 +13,14 @@ import logging
 import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any, Dict, List
 
 import numpy as np
 from astropy.io import fits
 from ap_common import NORMALIZED_HEADER_FILENAME
-from ap_common.fits import get_file_headers, update_xisf_headers
+from ap_common.fits import get_file_headers
 from ap_common.logging_config import setup_logging
 from ap_common.progress import progress_iter, ProgressTracker
 from xisf import XISF
@@ -30,7 +31,7 @@ from . import config
 EXIT_SUCCESS = 0
 EXIT_ERROR = 1
 
-# Mandatory FITS structure keywords; removing them corrupts the file
+# Keywords whose removal corrupts the file or changes how pixels are read
 PROTECTED_KEYS = {
     "SIMPLE",
     "BITPIX",
@@ -40,11 +41,15 @@ PROTECTED_KEYS = {
     "XTENSION",
     "PCOUNT",
     "GCOUNT",
+    # data interpretation: removal silently changes pixel values
+    "BSCALE",
+    "BZERO",
+    "BLANK",
 }
 
 
 def is_protected_key(key: str) -> bool:
-    """True for mandatory FITS structure keywords (including NAXISn)."""
+    """True for protected FITS keywords (including NAXISn)."""
     k = key.upper()
     return k in PROTECTED_KEYS or (k.startswith("NAXIS") and k[5:].isdigit())
 
@@ -308,7 +313,13 @@ def apply_xisf_changes(
     if not modified:
         return False
 
-    tmp_path = filepath.with_name(filepath.name + ".tmp")
+    # mkstemp: random name, exclusive create, so no pre-existing file or
+    # symlink can be clobbered; we only ever unlink the file we created
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=filepath.name + ".", suffix=".tmp", dir=filepath.parent
+    )
+    os.close(fd)
+    tmp_path = Path(tmp_name)
     try:
         XISF.write(
             str(tmp_path),
@@ -489,16 +500,9 @@ def preserve_headers(
                     modified = update_fits_header(
                         filepath, final_updates, final_removals
                     )
-                elif final_removals:
+                else:
                     modified = apply_xisf_changes(
                         filepath, final_updates, final_removals
-                    )
-                else:
-                    modified = update_xisf_headers(
-                        str(filepath),
-                        final_updates,
-                        comments=None,
-                        check_existing=True,
                     )
 
                 if modified:

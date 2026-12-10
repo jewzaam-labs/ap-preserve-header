@@ -438,7 +438,10 @@ class TestRemoveHeaders:
                 str(temp_dir), include_headers=["a"], remove_headers=["A"]
             )
 
-    @pytest.mark.parametrize("key", ["simple", "BITPIX", "NAXIS", "NAXIS1", "END"])
+    @pytest.mark.parametrize(
+        "key",
+        ["simple", "BITPIX", "NAXIS", "NAXIS1", "END", "BSCALE", "bzero", "BLANK"],
+    )
     def test_structural_keys_rejected(self, temp_dir, key):
         with pytest.raises(ValueError, match="mandatory FITS keywords"):
             preserve_headers.preserve_headers(str(temp_dir), remove_headers=[key])
@@ -497,6 +500,15 @@ class TestRemoveHeaders:
             mock_xisf.return_value.get_images_metadata.return_value = [{}, {}]
             with pytest.raises(ValueError, match="2 images"):
                 preserve_headers.apply_xisf_changes(sample_xisf_file, {}, ["FOO"])
+
+    def test_xisf_tmp_does_not_clobber_existing(self, temp_dir, sample_xisf_file):
+        from ap_common.fits import update_xisf_headers
+
+        update_xisf_headers(str(sample_xisf_file), {"FOO": "x"})
+        decoy = temp_dir / "test.xisf.tmp"
+        decoy.write_text("keep me")
+        preserve_headers.apply_xisf_changes(sample_xisf_file, {}, ["FOO"])
+        assert decoy.read_text() == "keep me"
 
     def test_xisf_update_and_remove_single_pass(self, temp_dir, sample_xisf_file):
         from ap_common.fits import update_xisf_headers
