@@ -512,6 +512,11 @@ def preserve_headers(
                 f"  [DRYRUN] Would update {len(final_updates)} and "
                 f"remove {len(final_removals)} header(s)"
             )
+            if final_removals:
+                logger.info(
+                    f"[DRYRUN] Would remove file={filepath} "
+                    f"keys={','.join(final_removals)}"
+                )
             files_updated += 1
         else:
             try:
@@ -525,6 +530,10 @@ def preserve_headers(
                     )
 
                 if modified:
+                    if final_removals:
+                        logger.info(
+                            f"Removed file={filepath} keys={','.join(final_removals)}"
+                        )
                     files_updated += 1
                     logger.debug("  File modified successfully")
                 else:
