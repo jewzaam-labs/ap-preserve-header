@@ -510,6 +510,23 @@ class TestRemoveHeaders:
         preserve_headers.apply_xisf_changes(sample_xisf_file, {}, ["FOO"])
         assert decoy.read_text() == "keep me"
 
+    def test_dryrun_reports_multi_image_xisf_failure(
+        self, temp_dir, sample_xisf_file, caplog
+    ):
+        from ap_common.fits import update_xisf_headers
+
+        update_xisf_headers(str(sample_xisf_file), {"FOO": "x"})
+        with patch.object(
+            preserve_headers,
+            "check_xisf_writable",
+            side_effect=ValueError("XISF with 2 images not supported"),
+        ):
+            with caplog.at_level("WARNING"):
+                preserve_headers.preserve_headers(
+                    str(temp_dir), remove_headers=["FOO"], dryrun=True, quiet=True
+                )
+        assert "2 images not supported" in caplog.text
+
     def test_xisf_update_and_remove_single_pass(self, temp_dir, sample_xisf_file):
         from ap_common.fits import update_xisf_headers
 

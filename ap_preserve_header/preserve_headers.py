@@ -263,6 +263,21 @@ def _other_metadata(image_metadata: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def check_xisf_writable(filepath: Path) -> None:
+    """
+    Pre-flight check shared by real writes and dry runs.
+
+    XISF.read/write handle only the first image; refuse files with others so
+    they are not silently dropped.
+
+    Raises:
+        ValueError: If the file does not contain exactly one image
+    """
+    image_count = len(XISF(str(filepath)).get_images_metadata())
+    if image_count != 1:
+        raise ValueError(f"XISF with {image_count} images not supported: {filepath}")
+
+
 def apply_xisf_changes(
     filepath: Path, updates: Dict[str, str], removals: List[str]
 ) -> bool:
@@ -284,10 +299,7 @@ def apply_xisf_changes(
     Raises:
         ValueError: If the rewritten file does not verify
     """
-    # XISF.read/write handle only the first image; refuse to drop any others
-    image_count = len(XISF(str(filepath)).get_images_metadata())
-    if image_count != 1:
-        raise ValueError(f"XISF with {image_count} images not supported: {filepath}")
+    check_xisf_writable(filepath)
 
     image_metadata: Dict[str, Any] = {}
     xisf_metadata: Dict[str, Any] = {}
@@ -489,6 +501,13 @@ def preserve_headers(
 
         # Apply updates
         if dryrun:
+            if not is_fits:
+                try:
+                    check_xisf_writable(filepath)
+                except Exception as e:
+                    logger.warning(f"  [DRYRUN] Would fail on {filepath}: {e}")
+                    files_failed += 1
+                    continue
             logger.debug(
                 f"  [DRYRUN] Would update {len(final_updates)} and "
                 f"remove {len(final_removals)} header(s)"
