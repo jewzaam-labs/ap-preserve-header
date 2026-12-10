@@ -468,6 +468,36 @@ class TestRemoveHeaders:
         assert sample_xisf_file.read_bytes() == before
         assert not list(temp_dir.glob("*.tmp"))
 
+    def test_xisf_other_metadata_change_keeps_original(
+        self, temp_dir, sample_xisf_file
+    ):
+        from ap_common.fits import update_xisf_headers
+
+        update_xisf_headers(str(sample_xisf_file), {"FOO": "x"})
+        before = sample_xisf_file.read_bytes()
+        real_read = preserve_headers.XISF.read
+        calls = []
+
+        def fake_read(path, image_metadata=None, xisf_metadata=None):
+            data = real_read(
+                path, image_metadata=image_metadata, xisf_metadata=xisf_metadata
+            )
+            calls.append(path)
+            if len(calls) == 2:  # the verification read
+                image_metadata["colorSpace"] = "RGB"
+            return data
+
+        with patch.object(preserve_headers.XISF, "read", side_effect=fake_read):
+            with pytest.raises(ValueError, match="changed image metadata"):
+                preserve_headers.apply_xisf_changes(sample_xisf_file, {}, ["FOO"])
+        assert sample_xisf_file.read_bytes() == before
+
+    def test_xisf_multiple_images_refused(self, sample_xisf_file):
+        with patch.object(preserve_headers, "XISF") as mock_xisf:
+            mock_xisf.return_value.get_images_metadata.return_value = [{}, {}]
+            with pytest.raises(ValueError, match="2 images"):
+                preserve_headers.apply_xisf_changes(sample_xisf_file, {}, ["FOO"])
+
     def test_xisf_update_and_remove_single_pass(self, temp_dir, sample_xisf_file):
         from ap_common.fits import update_xisf_headers
 

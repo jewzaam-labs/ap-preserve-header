@@ -8,6 +8,7 @@ but only if the header value doesn't already match the path value.
 """
 
 import argparse
+import copy
 import logging
 import os
 import re
@@ -245,6 +246,18 @@ def update_fits_header(
     return modified
 
 
+def _stable_xisf_metadata(xisf_metadata: Dict[str, Any]) -> Dict[str, Any]:
+    """XISF metadata minus writer provenance (creation time, app, module, OS)."""
+    return {k: v for k, v in xisf_metadata.items() if not k.startswith("XISF:Creat")}
+
+
+def _other_metadata(image_metadata: Dict[str, Any]) -> Dict[str, Any]:
+    """Image metadata minus FITSKeywords and the file-offset location."""
+    return {
+        k: v for k, v in image_metadata.items() if k not in ("FITSKeywords", "location")
+    }
+
+
 def apply_xisf_changes(
     filepath: Path, updates: Dict[str, str], removals: List[str]
 ) -> bool:
@@ -266,11 +279,19 @@ def apply_xisf_changes(
     Raises:
         ValueError: If the rewritten file does not verify
     """
+    # XISF.read/write handle only the first image; refuse to drop any others
+    image_count = len(XISF(str(filepath)).get_images_metadata())
+    if image_count != 1:
+        raise ValueError(f"XISF with {image_count} images not supported: {filepath}")
+
     image_metadata: Dict[str, Any] = {}
     xisf_metadata: Dict[str, Any] = {}
     image_data = XISF.read(
         str(filepath), image_metadata=image_metadata, xisf_metadata=xisf_metadata
     )
+    # location is a file offset and legitimately shifts with header size
+    expected_other = copy.deepcopy(_other_metadata(image_metadata))
+    expected_xisf = copy.deepcopy(_stable_xisf_metadata(xisf_metadata))
     fits_keywords = image_metadata.setdefault("FITSKeywords", {})
     if not isinstance(fits_keywords, dict):
         return False
@@ -297,11 +318,18 @@ def apply_xisf_changes(
         )
         # Verify the rewrite before it replaces the original
         check_meta: Dict[str, Any] = {}
-        check_data = XISF.read(str(tmp_path), image_metadata=check_meta)
+        check_xisf: Dict[str, Any] = {}
+        check_data = XISF.read(
+            str(tmp_path), image_metadata=check_meta, xisf_metadata=check_xisf
+        )
         if not np.array_equal(check_data, image_data):
             raise ValueError(f"XISF rewrite changed image data: {filepath}")
         if check_meta.get("FITSKeywords") != fits_keywords:
             raise ValueError(f"XISF rewrite changed FITSKeywords: {filepath}")
+        if _other_metadata(check_meta) != expected_other:
+            raise ValueError(f"XISF rewrite changed image metadata: {filepath}")
+        if _stable_xisf_metadata(check_xisf) != expected_xisf:
+            raise ValueError(f"XISF rewrite changed XISF metadata: {filepath}")
         os.replace(tmp_path, filepath)
     finally:
         if tmp_path.exists():
