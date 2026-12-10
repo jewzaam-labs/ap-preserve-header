@@ -20,12 +20,13 @@ This tool is part of the astrophotography pipeline. For comprehensive documentat
 ## Usage
 
 ```powershell
-python -m ap_preserve_header <root_dir> --include KEY ... [--debug] [--dryrun] [--quiet] [--help]
+python -m ap_preserve_header <root_dir> (--include KEY ... | --remove KEY ...) [--debug] [--dryrun] [--quiet] [--help]
 ```
 
 Options:
 - `root_dir`: Root directory to scan for FITS and XISF files (recursive)
-- `--include KEY ...`: Specific header keys to include (required, explicit inclusion only)
+- `--include KEY ...`: Specific header keys to write from the path (explicit inclusion only)
+- `--remove KEY ...`: Header keys to delete from every file; no-op where absent. Cannot overlap with `--include`. At least one of `--include`/`--remove` is required
 - `--debug`: Enable debug output
 - `--dryrun`: Perform dry run without actually modifying files
 - `--quiet`, `-q`: Suppress progress output
@@ -81,6 +82,15 @@ This will write:
 - `CAMERA = 'ASI2600MM'`
 - `FILTER = 'Ha'`
 - `EXPOSURE = 300`
+
+### Removing Headers
+
+```powershell
+# Delete stale headers, and write FILTER from the path in the same pass
+python -m ap_preserve_header D:\Astrophotography --remove OBJECT --include FILTER
+```
+
+Removal applies to every .fits/.xisf file, regardless of path; files without the key are untouched.
 
 ### Dry Run Mode
 
