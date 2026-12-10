@@ -215,6 +215,68 @@ def update_fits_header(filepath: Path, updates: Dict[str, str]) -> bool:
     return modified
 
 
+def remove_fits_headers(filepath: Path, keys: List[str]) -> bool:
+    """
+    Remove header keywords from a FITS file.
+
+    Args:
+        filepath: Path to the FITS file
+        keys: Header keywords to remove (must be uppercase)
+
+    Returns:
+        True if file was modified, False otherwise
+    """
+    modified = False
+    with fits.open(str(filepath), mode="update") as hdul:
+        header = hdul[0].header
+        for key in keys:
+            if key in header:
+                # remove all occurrences (e.g. repeated COMMENT-style cards)
+                while key in header:
+                    del header[key]
+                modified = True
+                logger.debug(f"  Removed {key}")
+        if modified:
+            hdul.flush()
+    return modified
+
+
+def remove_xisf_headers(filepath: Path, keys: List[str]) -> bool:
+    """
+    Remove FITSKeywords from an XISF file, preserving image data and other metadata.
+
+    Args:
+        filepath: Path to the XISF file
+        keys: Header keywords to remove (must be uppercase)
+
+    Returns:
+        True if file was modified, False otherwise
+    """
+    image_metadata: Dict[str, Any] = {}
+    xisf_metadata: Dict[str, Any] = {}
+    image_data = XISF.read(
+        str(filepath), image_metadata=image_metadata, xisf_metadata=xisf_metadata
+    )
+    fits_keywords = image_metadata.get("FITSKeywords")
+    if not isinstance(fits_keywords, dict):
+        return False
+
+    to_delete = [k for k in fits_keywords if k.upper() in keys]
+    if not to_delete:
+        return False
+    for k in to_delete:
+        del fits_keywords[k]
+        logger.debug(f"  Removed {k}")
+
+    XISF.write(
+        str(filepath),
+        image_data,
+        image_metadata=image_metadata,
+        xisf_metadata=xisf_metadata,
+    )
+    return True
+
+
 def should_include_header(key: str, include_headers: List[str]) -> bool:
     """
     Determine if a header key should be included.
@@ -233,20 +295,35 @@ def should_include_header(key: str, include_headers: List[str]) -> bool:
 
 def preserve_headers(
     root_dir: str,
-    include_headers: List[str],
+    include_headers: List[str] | None = None,
     dryrun: bool = False,
     quiet: bool = False,
+    remove_headers: List[str] | None = None,
 ) -> None:
     """
     Preserve FITS headers from file path key-value pairs into .fits and .xisf files.
 
     Args:
         root_dir: Root directory to scan for FITS and XISF files
-        include_headers: List of specific header keys to include
-            (required, explicit inclusion only)
+        include_headers: List of specific header keys to write from the path
+            (explicit inclusion only)
         dryrun: Perform dry run without actually modifying files
         quiet: Suppress progress indicators
+        remove_headers: List of header keys to delete from every file
+            (no-op where the key is absent)
     """
+    include_headers = include_headers or []
+    remove_headers = [k.upper() for k in (remove_headers or [])]
+
+    if not include_headers and not remove_headers:
+        raise ValueError("At least one of include_headers or remove_headers required")
+
+    overlap = {h.upper() for h in include_headers} & set(remove_headers)
+    if overlap:
+        raise ValueError(
+            f"Keys cannot be both included and removed: {', '.join(sorted(overlap))}"
+        )
+
     root_path = Path(root_dir).resolve()
 
     if not root_path.exists():
@@ -285,27 +362,21 @@ def preserve_headers(
         files_processed += 1
         logger.debug(f"\nProcessing: {filepath}")
 
-        # Extract key-value pairs from file path
-        path_key_values = extract_key_value_pairs(filepath)
+        # Extract key-value pairs from file path, keep only included keys
+        updates = {
+            key: value
+            for key, value in extract_key_value_pairs(filepath).items()
+            if should_include_header(key, include_headers)
+        }
 
-        if not path_key_values:
-            logger.debug("  No key-value pairs found in path")
-            files_no_updates += 1
-            continue
-
-        # Filter to only include specified headers
-        updates = {}
-        for key, value in path_key_values.items():
-            if should_include_header(key, include_headers):
-                updates[key] = value
-
-        if not updates:
+        if not updates and not remove_headers:
             logger.debug("  No headers to include after filtering")
             files_no_updates += 1
             continue
 
-        # Check current header values - only update if different
+        # Check current header values - only update/remove if needed
         final_updates = {}
+        final_removals: List[str] = []
         is_fits = fits_pattern.match(str(filepath)) is not None
 
         try:
@@ -324,28 +395,46 @@ def preserve_headers(
                 else:
                     logger.debug(f"  Skipping {key}: already set to '{path_value}'")
 
+            for key in remove_headers:
+                if get_header_value(header, key) is not None:
+                    final_removals.append(key)
+                    logger.debug(f"  Will remove {key}")
+
         except Exception:
             # Error already logged by read function, just track failure
             files_failed += 1
             continue
 
-        if not final_updates:
+        if not final_updates and not final_removals:
             logger.debug("  No updates needed")
             files_no_updates += 1
             continue
 
         # Apply updates
         if dryrun:
-            logger.debug(f"  [DRYRUN] Would update {len(final_updates)} header(s)")
+            logger.debug(
+                f"  [DRYRUN] Would update {len(final_updates)} and "
+                f"remove {len(final_removals)} header(s)"
+            )
             files_updated += 1
         else:
             try:
-                if is_fits:
-                    modified = update_fits_header(filepath, final_updates)
-                else:
-                    modified = update_xisf_headers(
-                        str(filepath), final_updates, comments=None, check_existing=True
-                    )
+                modified = False
+                if final_updates:
+                    if is_fits:
+                        modified |= update_fits_header(filepath, final_updates)
+                    else:
+                        modified |= update_xisf_headers(
+                            str(filepath),
+                            final_updates,
+                            comments=None,
+                            check_existing=True,
+                        )
+                if final_removals:
+                    if is_fits:
+                        modified |= remove_fits_headers(filepath, final_removals)
+                    else:
+                        modified |= remove_xisf_headers(filepath, final_removals)
 
                 if modified:
                     files_updated += 1
@@ -383,8 +472,13 @@ def main() -> None:
         "--include",
         type=str,
         nargs="+",
-        required=True,
-        help="Specific header keys to include (required, explicit inclusion only)",
+        help="Specific header keys to write from the path (explicit inclusion only)",
+    )
+    parser.add_argument(
+        "--remove",
+        type=str,
+        nargs="+",
+        help="Header keys to delete from every file (cannot overlap with --include)",
     )
     parser.add_argument(
         "--debug",
@@ -404,6 +498,8 @@ def main() -> None:
     )
 
     args = parser.parse_args()
+    if not args.include and not args.remove:
+        parser.error("at least one of --include or --remove is required")
 
     # Configure logging using ap-common's setup_logging
     setup_logging(name=__name__, debug=args.debug, quiet=args.quiet)
@@ -414,6 +510,7 @@ def main() -> None:
             include_headers=args.include,
             dryrun=args.dryrun,
             quiet=args.quiet,
+            remove_headers=args.remove,
         )
         sys.exit(EXIT_SUCCESS)
     except Exception as e:

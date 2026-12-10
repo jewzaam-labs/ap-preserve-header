@@ -377,6 +377,87 @@ class TestPreserveHeaders:
             )
 
 
+class TestRemoveHeaders:
+    """Tests for header removal."""
+
+    def _fits(self, temp_dir, sample_fits_file, **cards):
+        import shutil
+
+        d = temp_dir / "CAMERA_Cam"
+        d.mkdir()
+        path = d / "a.fits"
+        shutil.copy2(sample_fits_file, path)
+        with fits.open(str(path), mode="update") as hdul:
+            for k, v in cards.items():
+                hdul[0].header[k] = v
+        return path
+
+    def test_remove_fits(self, temp_dir, sample_fits_file):
+        path = self._fits(temp_dir, sample_fits_file, FOO="x", BAR="y")
+        preserve_headers.preserve_headers(
+            str(temp_dir), remove_headers=["foo", "MISSING"], quiet=True
+        )
+        with fits.open(str(path)) as hdul:
+            assert "FOO" not in hdul[0].header
+            assert hdul[0].header["BAR"] == "y"
+
+    def test_remove_with_include(self, temp_dir, sample_fits_file):
+        path = self._fits(temp_dir, sample_fits_file, FOO="x")
+        preserve_headers.preserve_headers(
+            str(temp_dir),
+            include_headers=["CAMERA"],
+            remove_headers=["FOO"],
+            quiet=True,
+        )
+        with fits.open(str(path)) as hdul:
+            assert "FOO" not in hdul[0].header
+            assert hdul[0].header["CAMERA"] == "Cam"
+
+    def test_remove_dryrun(self, temp_dir, sample_fits_file):
+        path = self._fits(temp_dir, sample_fits_file, FOO="x")
+        preserve_headers.preserve_headers(
+            str(temp_dir), remove_headers=["FOO"], dryrun=True, quiet=True
+        )
+        with fits.open(str(path)) as hdul:
+            assert hdul[0].header["FOO"] == "x"
+
+    def test_remove_xisf(self, temp_dir, sample_xisf_file):
+        from ap_common.fits import update_xisf_headers
+
+        update_xisf_headers(str(sample_xisf_file), {"FOO": "x", "BAR": "y"})
+        preserve_headers.preserve_headers(
+            str(temp_dir), remove_headers=["FOO"], quiet=True
+        )
+        header = preserve_headers.read_xisf_header(sample_xisf_file)
+        assert "FOO" not in header
+        assert header["BAR"] == "y"
+
+    def test_overlap_rejected(self, temp_dir):
+        with pytest.raises(ValueError, match="both included and removed"):
+            preserve_headers.preserve_headers(
+                str(temp_dir), include_headers=["a"], remove_headers=["A"]
+            )
+
+    def test_nothing_requested_rejected(self, temp_dir):
+        with pytest.raises(ValueError, match="At least one"):
+            preserve_headers.preserve_headers(str(temp_dir))
+
+    @patch("ap_preserve_header.preserve_headers.preserve_headers")
+    def test_main_remove_only(self, mock_preserve):
+        with patch("sys.argv", ["x", "/root", "--remove", "FOO", "BAR"]):
+            with pytest.raises(SystemExit) as exc_info:
+                preserve_headers.main()
+            assert exc_info.value.code == 0
+        assert mock_preserve.call_args.kwargs["remove_headers"] == ["FOO", "BAR"]
+        assert mock_preserve.call_args.kwargs["include_headers"] is None
+
+    def test_main_requires_include_or_remove(self):
+        with patch("sys.argv", ["x", "/root"]):
+            with pytest.raises(SystemExit) as exc_info:
+                preserve_headers.main()
+            assert exc_info.value.code == 2
+
+
 class TestMain:
     """Tests for main function."""
 
@@ -393,6 +474,7 @@ class TestMain:
             include_headers=["CAMERA"],
             dryrun=False,
             quiet=False,
+            remove_headers=None,
         )
 
     @patch("ap_preserve_header.preserve_headers.preserve_headers")
@@ -411,6 +493,7 @@ class TestMain:
             include_headers=["CAMERA"],
             dryrun=False,
             quiet=False,
+            remove_headers=None,
         )
 
     @patch("ap_preserve_header.preserve_headers.preserve_headers")
@@ -429,6 +512,7 @@ class TestMain:
             include_headers=["CAMERA"],
             dryrun=True,
             quiet=False,
+            remove_headers=None,
         )
 
     @patch("ap_preserve_header.preserve_headers.preserve_headers")
@@ -447,6 +531,7 @@ class TestMain:
             include_headers=["CAMERA", "OPTIC"],
             dryrun=False,
             quiet=False,
+            remove_headers=None,
         )
 
     @patch("ap_preserve_header.preserve_headers.preserve_headers")
@@ -472,6 +557,7 @@ class TestMain:
             include_headers=["CAMERA"],
             dryrun=True,
             quiet=False,
+            remove_headers=None,
         )
 
     @patch("ap_preserve_header.preserve_headers.preserve_headers")
@@ -495,6 +581,7 @@ class TestMain:
             include_headers=["CAMERA"],
             dryrun=False,
             quiet=True,
+            remove_headers=None,
         )
         mock_setup_logging.assert_called_once_with(
             name="ap_preserve_header.preserve_headers", debug=False, quiet=True
@@ -521,6 +608,7 @@ class TestMain:
             include_headers=["CAMERA"],
             dryrun=False,
             quiet=True,
+            remove_headers=None,
         )
         mock_setup_logging.assert_called_once_with(
             name="ap_preserve_header.preserve_headers", debug=False, quiet=True
@@ -556,6 +644,7 @@ class TestMain:
             include_headers=["CAMERA"],
             dryrun=False,
             quiet=True,
+            remove_headers=None,
         )
         # --debug takes precedence over --quiet in the new implementation
         # Both flags are passed to setup_logging, which will use DEBUG level
