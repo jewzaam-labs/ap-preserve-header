@@ -421,6 +421,19 @@ class TestRemoveHeaders:
         with fits.open(str(path)) as hdul:
             assert hdul[0].header["FOO"] == "x"
 
+    def test_removals_logged_at_info(self, temp_dir, sample_fits_file, caplog):
+        self._fits(temp_dir, sample_fits_file, FOO="x")
+        with caplog.at_level("INFO"):
+            preserve_headers.preserve_headers(
+                str(temp_dir), remove_headers=["FOO"], dryrun=True, quiet=True
+            )
+            assert "[DRYRUN] Would remove" in caplog.text and "keys=FOO" in caplog.text
+            caplog.clear()
+            preserve_headers.preserve_headers(
+                str(temp_dir), remove_headers=["FOO"], quiet=True
+            )
+            assert "Removed file=" in caplog.text and "keys=FOO" in caplog.text
+
     def test_remove_xisf(self, temp_dir, sample_xisf_file):
         from ap_common.fits import update_xisf_headers
 
