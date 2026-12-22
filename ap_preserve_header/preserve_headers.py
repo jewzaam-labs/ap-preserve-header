@@ -12,6 +12,7 @@ import copy
 import logging
 import os
 import re
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -199,6 +200,16 @@ def get_header_value(header: fits.Header | Dict[str, Any], key: str) -> str | No
     return None
 
 
+def values_match(current: str | None, wanted: str) -> bool:
+    """True if values are equal as strings or as numbers (5 == 5.0)."""
+    if current == wanted:
+        return True
+    try:
+        return current is not None and float(current) == float(wanted)
+    except ValueError:
+        return False
+
+
 def set_header_value(
     header: fits.Header | Dict[str, Any], key: str, value: str, comment: str = ""
 ) -> None:
@@ -236,7 +247,7 @@ def update_fits_header(
     with fits.open(str(filepath), mode="update") as hdul:
         header = hdul[0].header
         for key, value in updates.items():
-            if key not in header or str(header[key]).strip() != value:
+            if key not in header or not values_match(str(header[key]).strip(), value):
                 header[key] = (value, "From file path")
                 modified = True
                 logger.debug(f"  Updated {key} = {value}")
@@ -353,6 +364,7 @@ def apply_xisf_changes(
             raise ValueError(f"XISF rewrite changed image metadata: {filepath}")
         if _stable_xisf_metadata(check_xisf) != expected_xisf:
             raise ValueError(f"XISF rewrite changed XISF metadata: {filepath}")
+        shutil.copymode(filepath, tmp_path)  # mkstemp creates 0600
         os.replace(tmp_path, filepath)
     finally:
         if tmp_path.exists():
@@ -382,7 +394,7 @@ def preserve_headers(
     dryrun: bool = False,
     quiet: bool = False,
     remove_headers: List[str] | None = None,
-) -> None:
+) -> int:
     """
     Preserve FITS headers from file path key-value pairs into .fits and .xisf files.
 
@@ -394,6 +406,9 @@ def preserve_headers(
         quiet: Suppress progress indicators
         remove_headers: List of header keys to delete from every file
             (no-op where the key is absent)
+
+    Returns:
+        Number of files that failed to process
     """
     include_headers = include_headers or []
     remove_headers = [k.upper() for k in (remove_headers or [])]
@@ -422,13 +437,15 @@ def preserve_headers(
         raise ValueError(f"Path is not a directory: {root_dir}")
 
     # Find all FITS and XISF files using patterns from config
-    fits_pattern = re.compile(config.INPUT_PATTERN_FITS)
-    xisf_pattern = re.compile(config.INPUT_PATTERN_XISF)
+    fits_pattern = re.compile(config.INPUT_PATTERN_FITS, re.IGNORECASE)
+    xisf_pattern = re.compile(config.INPUT_PATTERN_XISF, re.IGNORECASE)
 
     fits_files = []
     xisf_files = []
     for filepath in root_path.rglob("*"):
-        if filepath.is_file():
+        if filepath.is_symlink():
+            logger.warning(f"Skipping symlink: {filepath}")
+        elif filepath.is_file():
             filename = str(filepath)
             if fits_pattern.match(filename):
                 fits_files.append(filepath)
@@ -476,7 +493,7 @@ def preserve_headers(
 
             for key, path_value in updates.items():
                 current_value = get_header_value(header, key)
-                if current_value != path_value:
+                if not values_match(current_value, path_value):
                     final_updates[key] = path_value
                     logger.debug(
                         f"  Will update {key}: '{current_value}' -> '{path_value}'"
@@ -541,6 +558,7 @@ def preserve_headers(
         f"{files_no_updates} no updates needed, "
         f"{files_failed} failed"
     )
+    return files_failed
 
 
 def main() -> None:
@@ -593,14 +611,15 @@ def main() -> None:
     setup_logging(name=__name__, debug=args.debug, quiet=args.quiet)
 
     try:
-        preserve_headers(
+        failed = preserve_headers(
             root_dir=args.root_dir,
             include_headers=args.include,
             dryrun=args.dryrun,
             quiet=args.quiet,
             remove_headers=args.remove,
         )
-        sys.exit(EXIT_SUCCESS)
+        # isinstance: callers/tests may substitute a non-int return
+        sys.exit(EXIT_ERROR if isinstance(failed, int) and failed else EXIT_SUCCESS)
     except Exception as e:
         logger.error(f"Error: {e}")
         sys.exit(EXIT_ERROR)
