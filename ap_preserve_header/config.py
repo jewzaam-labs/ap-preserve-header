@@ -6,5 +6,5 @@ These are specific to this tool and not shared across projects.
 """
 
 # File pattern constants
-INPUT_PATTERN_FITS = r".*\.(fits|fit|FITS|FIT)$"
-INPUT_PATTERN_XISF = r".*\.(xisf|XISF)$"
+INPUT_PATTERN_FITS = r".*\.(fits|fit)$"
+INPUT_PATTERN_XISF = r".*\.(xisf)$"
