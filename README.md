@@ -50,6 +50,8 @@ pip install git+https://github.com/jewzaam/ap-preserve-header.git
 
 This installs the package directly from the GitHub repository without requiring a local checkout.
 
+See [TEST_PLAN.md](TEST_PLAN.md) for the test plan.
+
 ## Examples
 
 Given a file path like:
