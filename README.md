@@ -32,6 +32,14 @@ Options:
 - `--quiet`, `-q`: Suppress progress output
 - `--help`: Show help message and exit
 
+File discovery:
+- Extensions `.fits`, `.fit` and `.xisf` match case-insensitively (for example `.Fits`).
+- Symbolic links are skipped with a warning; point the tool at the real files.
+
+Exit codes:
+- `0`: every file was processed, or needed no change.
+- `1`: at least one file failed (earlier versions exited `0` in that case), or the run aborted with an error.
+
 ## Installation
 
 ### Development
